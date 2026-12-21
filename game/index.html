@@ -1,0 +1,903 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>云端信使 Cloud Courier — 原创飞行小游戏</title>
+<style>
+  html,body{margin:0;padding:0;height:100%;overflow:hidden;background:#0b1622;
+    font-family:"Segoe UI","Microsoft YaHei","PingFang SC",system-ui,sans-serif;}
+  #game{display:block;width:100vw;height:100vh;cursor:crosshair;}
+  .overlay{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;
+    background:radial-gradient(ellipse at center,rgba(6,18,32,.25) 0%,rgba(6,18,32,.72) 100%);
+    z-index:10;}
+  .panel{background:rgba(8,22,38,.88);border:1px solid rgba(94,234,212,.45);border-radius:16px;
+    box-shadow:0 0 42px rgba(45,212,191,.25),inset 0 0 60px rgba(14,60,90,.5);
+    color:#e6f4ff;padding:30px 44px;max-width:640px;width:min(92vw,640px);text-align:center;
+    backdrop-filter:blur(4px);}
+  .panel h1{margin:0 0 4px;font-size:44px;letter-spacing:6px;color:#fef3c7;
+    text-shadow:0 0 18px rgba(251,191,36,.65);}
+  .panel h2{margin:0 0 14px;font-size:15px;font-weight:500;letter-spacing:4px;color:#5eead4;}
+  .panel p{margin:8px 0;font-size:15px;line-height:1.65;color:#cbd5e1;}
+  .keys{display:grid;grid-template-columns:1fr 1fr;gap:5px 26px;margin:16px auto 6px;
+    max-width:520px;text-align:left;font-size:14px;color:#cbd5e1;}
+  .keys b{color:#fde68a;font-family:Consolas,monospace;font-weight:600;}
+  button{margin-top:18px;padding:13px 46px;font-size:19px;letter-spacing:3px;cursor:pointer;
+    color:#06202b;background:linear-gradient(180deg,#fde68a,#f59e0b);border:none;border-radius:10px;
+    box-shadow:0 4px 22px rgba(245,158,11,.5);font-weight:700;}
+  button:hover{filter:brightness(1.12);}
+  .small{font-size:12.5px;color:#7d93ab;margin-top:12px;}
+  #overTitle{color:#fca5a5;text-shadow:0 0 18px rgba(248,113,113,.6);}
+  .scoreBig{font-size:52px;color:#fde68a;font-weight:800;margin:6px 0;
+    text-shadow:0 0 22px rgba(251,191,36,.7);}
+  .hidden{display:none !important;}
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+
+<div class="overlay" id="menu">
+  <div class="panel">
+    <h1>云端信使</h1>
+    <h2>CLOUD COURIER</h2>
+    <p>驾驶你的小飞机穿越海岸与群山，依次穿过 <b style="color:#fde68a">12 个金色信标环</b>，
+       每环 +100 分并奖励 5 秒；全部完成后返航，在 <b style="color:#fde68a">36 号跑道</b> 安全降落拿满奖励。</p>
+    <div class="keys">
+      <span><b>W / ↑</b> 抬头爬升</span><span><b>S / ↓</b> 低头下降</span>
+      <span><b>A D / ← →</b> 左右压坡转弯</span><span><b>Shift / +</b> 加油门</span>
+      <span><b>Ctrl / −</b> 收油门</span><span><b>Space</b> 按住加速冲刺</span>
+      <span><b>鼠标移动</b> 辅助转向</span><span><b>P</b> 暂停 · <b>R</b> 重开 · <b>M</b> 静音</span>
+    </div>
+    <button id="startBtn">▶ 开始飞行</button>
+    <div class="small">原创小游戏 · 键盘 + 鼠标 · 建议桌面 Chrome 全屏游玩 · 声音将在点击开始后启用</div>
+  </div>
+</div>
+
+<div class="overlay hidden" id="pauseScr">
+  <div class="panel">
+    <h1 style="font-size:34px">已暂停</h1>
+    <p>按 <b style="color:#fde68a">P</b> 或点击按钮继续飞行</p>
+    <button id="resumeBtn">▶ 继续</button>
+  </div>
+</div>
+
+<div class="overlay hidden" id="overScr">
+  <div class="panel">
+    <h1 id="overTitle" style="font-size:36px">飞行结束</h1>
+    <p id="overReason"></p>
+    <div class="scoreBig" id="finalScore">0</div>
+    <p id="finalDetail"></p>
+    <button id="againBtn">↻ 再飞一次 (R)</button>
+  </div>
+</div>
+
+<script>
+"use strict";
+/* ============================================================
+   云端信使 Cloud Courier — 原创单文件飞行游戏
+   纯 Canvas 伪 3D 投影，无外部库、无网络请求，可离线运行。
+   ============================================================ */
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d");
+let W = 0, H = 0, DPR = 1;
+function resize(){
+  DPR = Math.min(window.devicePixelRatio || 1, 1.5);
+  W = window.innerWidth; H = window.innerHeight;
+  canvas.width = Math.round(W * DPR); canvas.height = Math.round(H * DPR);
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+}
+window.addEventListener("resize", resize); resize();
+
+/* ---------- 工具 ---------- */
+const clamp = (v,a,b)=> v<a?a : v>b?b : v;
+const lerp  = (a,b,t)=> a+(b-a)*t;
+const smooth= (a,b,x)=>{ const t=clamp((x-a)/(b-a),0,1); return t*t*(3-2*t); };
+function wrapAngle(a){ while(a> Math.PI)a-=Math.PI*2; while(a<-Math.PI)a+=Math.PI*2; return a; }
+function hash2(x,z){ const s=Math.sin(x*127.1+z*311.7)*43758.5453; return s-Math.floor(s); }
+function mixCol(c1,c2,t){
+  return "rgb("+Math.round(lerp(c1[0],c2[0],t))+","+Math.round(lerp(c1[1],c2[1],t))+","+
+         Math.round(lerp(c1[2],c2[2],t))+")";
+}
+const HAZE=[186,214,232];
+
+/* ---------- 地形：海岸 / 平原 / 群山，跑道区压平 ---------- */
+function terrainH(x,z){
+  // 基础丘陵
+  let h = 16 + 13*Math.sin(x*0.0016+1.7)*Math.cos(z*0.0013-0.6)
+             +  7*Math.sin(x*0.0042)*Math.sin(z*0.0037+2.1);
+  // 山脊（离航线越远越高）
+  const ridge = Math.pow(Math.abs(Math.sin(x*0.00085 + Math.sin(z*0.00062)*2.2)), 3);
+  const away  = smooth(420, 1500, Math.abs(x)) + smooth(900, 2600, -z)*0.55;
+  h += ridge * 150 * clamp(away,0,1.25);
+  h += smooth(1400, 3200, Math.abs(x)) * 90;
+  h += smooth(2400, 4200, -z) * 110;                    // 北方远山
+  // 西侧海岸入海
+  const sea = smooth(-780, -1500, x);                   // x 越小越接近 1
+  h = lerp(h, -14, sea);
+  // 东侧湖泊
+  const lakeD = Math.hypot(x-1350, z+1500);
+  h = lerp(h, -6, smooth(520, 260, lakeD));
+  // 跑道及周边压平（跑道沿 z 轴，中心原点，长 760 宽 56）
+  const dx = Math.max(Math.abs(x)-70, 0);
+  const dz = Math.max(Math.abs(z)-470, 0);
+  const flat = smooth(340, 40, Math.hypot(dx,dz));
+  h = lerp(h, 3, flat);
+  return h;
+}
+const RUNWAY = { halfW:28, halfL:380, elev:3.2 };
+/* 地形静态：高度缓存 + 瓦片偏移预排序，避免每帧重复计算 */
+const heightCache = new Map();
+function terrainHc(x,z){
+  const k = x+","+z;
+  let h = heightCache.get(k);
+  if(h===undefined){
+    if(heightCache.size>80000) heightCache.clear();
+    h = terrainH(x,z); heightCache.set(k,h);
+  }
+  return h;
+}
+const TILE_STEP=100, TILE_R=2150, TILE_OFFSETS=[];
+for(let x=-TILE_R;x<TILE_R;x+=TILE_STEP)
+  for(let z=-TILE_R;z<TILE_R;z+=TILE_STEP){
+    const d=Math.hypot(x+TILE_STEP/2,z+TILE_STEP/2);
+    if(d<=TILE_R) TILE_OFFSETS.push([x,z,d]);
+  }
+TILE_OFFSETS.sort((a,b)=>b[2]-a[2]);
+const TREES=[];
+for(let x=-2700;x<=2700;x+=170)
+  for(let z=-4700;z<=1700;z+=170){
+    const jx=x+(hash2(x,z)-0.5)*110, jz=z+(hash2(z,x)-0.5)*110;
+    const h=terrainH(jx,jz);
+    if(h<8||h>78) continue;
+    if(Math.abs(jx)<95 && Math.abs(jz)<560) continue;
+    TREES.push({x:jx,z:jz,h});
+  }
+
+/* ---------- 信标环航线（原创布局，绕一圈回跑道） ---------- */
+const RING_DEFS = [
+  [   0, 130,  -650], [ 180, 150, -1150], [ 520, 175, -1600], [ 760, 150, -2150],
+  [ 620, 185, -2750], [ 180, 210, -3200], [-320, 195, -3300], [-760, 165, -2950],
+  [-980, 140, -2350], [-860, 160, -1700], [-520, 135, -1150], [-160, 120,  -620]
+];
+let rings = [];
+function buildRings(){
+  rings = RING_DEFS.map((p,i)=>{
+    const prev = i===0 ? [0,130,300] : RING_DEFS[i-1];
+    const next = i===RING_DEFS.length-1 ? [0,60,0] : RING_DEFS[i+1];
+    let nx = next[0]-prev[0], nz = next[2]-prev[2];
+    const nl = Math.hypot(nx,nz)||1; nx/=nl; nz/=nl;
+    return { x:p[0], y:p[1], z:p[2], r:30, nx, nz, done:false };
+  });
+}
+
+/* ---------- 云朵 ---------- */
+const clouds = [];
+for(let i=0;i<70;i++){
+  clouds.push({ x:(hash2(i,7)-0.5)*5600, y:300+hash2(i,13)*170,
+                z:(hash2(i,29)-0.5)*7000-900, s:90+hash2(i,41)*190 });
+}
+
+/* ---------- 游戏状态 ---------- */
+const params = new URLSearchParams(location.search);
+const DEMO = params.get("demo");           // 仅供截图验证：?demo=1 / rings / start
+let state = "menu";                        // menu | playing | paused | over
+let plane, score, timeLeft, ringIdx, elapsed, msg, msgT, bestCombo, combo;
+function reset(){
+  plane = { x:0, y:135, z:820, heading:0, pitch:0, roll:0,
+            speed:58, throttle:0.62, boost:false };
+  score = 0; timeLeft = 150; ringIdx = 0; elapsed = 0;
+  msg = ""; msgT = 0; combo = 0; bestCombo = 0;
+  buildRings();
+}
+reset();
+if(DEMO==="rings"){                        // 截图：定位到第 3 环前方
+  const r = RING_DEFS[2];
+  plane.x = r[0]-90; plane.y = r[1]+4; plane.z = r[2]+300;
+  plane.heading = Math.atan2(r[0]-plane.x, -(r[2]-plane.z));
+  rings[0].done = rings[1].done = true; ringIdx = 2; score = 200;
+}
+
+/* ---------- 输入 ---------- */
+const keys = {};
+let mouse = { x:0, y:0, until:0 };
+window.addEventListener("keydown", e=>{
+  if(["ArrowUp","ArrowDown","ArrowLeft","ArrowRight","Space"].includes(e.code)) e.preventDefault();
+  if(e.code==="ControlLeft"||e.code==="ControlRight") e.preventDefault();
+  keys[e.code] = true;
+  if(e.code==="KeyM") toggleMute();
+  if(e.code==="KeyP"||e.code==="Escape"){
+    if(state==="playing") pauseGame();
+    else if(state==="paused") resumeGame();
+  }
+  if(e.code==="KeyR" && state!=="menu") startGame();
+  if((e.code==="Enter"||e.code==="Space") && state==="menu") startGame();
+});
+window.addEventListener("keyup", e=>{ keys[e.code] = false; });
+window.addEventListener("mousemove", e=>{
+  mouse.x = (e.clientX / W - 0.5) * 2;
+  mouse.y = (e.clientY / H - 0.5) * 2;
+  mouse.until = performance.now() + 1800;
+});
+canvas.addEventListener("mousedown", ()=>{ if(state==="playing") initAudio(); });
+
+/* ---------- 声音：WebAudio 振荡器，用户手势后才启动 ---------- */
+let AC=null, engineOsc=null, engineGain=null, muted=false;
+function initAudio(){
+  if(AC || DEMO) { if(AC && AC.state==="suspended") AC.resume(); return; }
+  try{
+    AC = new (window.AudioContext || window.webkitAudioContext)();
+    engineOsc = AC.createOscillator(); engineOsc.type = "sawtooth";
+    const filt = AC.createBiquadFilter(); filt.type="lowpass"; filt.frequency.value=420;
+    engineGain = AC.createGain(); engineGain.gain.value = 0;
+    engineOsc.connect(filt); filt.connect(engineGain); engineGain.connect(AC.destination);
+    engineOsc.start();
+  }catch(err){ AC = null; }
+}
+function beep(freq, dur, type, vol, slideTo){
+  if(!AC || muted) return;
+  const o = AC.createOscillator(), g = AC.createGain(), t = AC.currentTime;
+  o.type = type||"sine"; o.frequency.setValueAtTime(freq, t);
+  if(slideTo) o.frequency.exponentialRampToValueAtTime(slideTo, t+dur);
+  g.gain.setValueAtTime(vol||0.12, t);
+  g.gain.exponentialRampToValueAtTime(0.0001, t+dur);
+  o.connect(g); g.connect(AC.destination); o.start(t); o.stop(t+dur+0.02);
+}
+function toggleMute(){
+  muted = !muted;
+  if(engineGain) engineGain.gain.value = 0;
+  showMsg(muted ? "🔇 已静音" : "🔊 声音开启", 1.2);
+}
+function showMsg(t, dur){ msg = t; msgT = dur||2; }
+
+/* ---------- 流程 ---------- */
+const $ = id=>document.getElementById(id);
+function startGame(){
+  reset(); state = "playing";
+  $("menu").classList.add("hidden"); $("overScr").classList.add("hidden");
+  $("pauseScr").classList.add("hidden");
+  initAudio(); showMsg("穿过金色信标环！", 2.4);
+}
+function pauseGame(){ state="paused"; $("pauseScr").classList.remove("hidden"); }
+function resumeGame(){ state="playing"; $("pauseScr").classList.add("hidden"); initAudio(); }
+function endGame(title, reason, bonus){
+  state = "over";
+  if(bonus) score += bonus;
+  $("overTitle").textContent = title;
+  $("overReason").textContent = reason;
+  $("finalScore").textContent = score + " 分";
+  $("finalDetail").textContent =
+    "信标环 " + ringIdx + " / " + rings.length +
+    " · 最高连击 ×" + bestCombo +
+    " · 用时 " + elapsed.toFixed(0) + " 秒" +
+    (bonus ? " · 降落奖励 +" + bonus : "");
+  $("overScr").classList.remove("hidden");
+  if(engineGain) engineGain.gain.value = 0;
+  beep(bonus?660:196, 0.5, "triangle", 0.14, bonus?990:98);
+}
+$("startBtn").addEventListener("click", startGame);
+$("resumeBtn").addEventListener("click", resumeGame);
+$("againBtn").addEventListener("click", startGame);
+
+/* ---------- 相机与投影 ---------- */
+let cam = { x:0,y:150,z:900, sh:0,ch:1,sp:0,cp:1,sr:0,cr:1,focal:600 };
+function updateCamera(){
+  const back = 34, up = 11;
+  const fx = Math.sin(plane.heading), fz = -Math.cos(plane.heading);
+  cam.x = plane.x - fx*back; cam.z = plane.z - fz*back;
+  cam.y = plane.y + up - Math.sin(plane.pitch)*back*0.55;
+  const groundY = terrainH(cam.x, cam.z) + 6;
+  if(cam.y < groundY) cam.y = groundY;
+  const camPitch = plane.pitch*0.55;
+  const camRoll  = plane.roll*0.55;
+  cam.sh=Math.sin(plane.heading); cam.ch=Math.cos(plane.heading);
+  cam.sp=Math.sin(camPitch);      cam.cp=Math.cos(camPitch);
+  cam.sr=Math.sin(camRoll);       cam.cr=Math.cos(camRoll);
+  cam.focal = H*0.92 * (plane.boost ? 0.9 : 1);
+}
+function project(x,y,z){
+  const dx=x-cam.x, dy=y-cam.y, dz=z-cam.z;
+  const cx =  dx*cam.ch + dz*cam.sh;          // 右
+  const cz =  dx*cam.sh - dz*cam.ch;          // 前（深度）
+  const depth = cz*cam.cp + dy*cam.sp;
+  if(depth < 4) return null;
+  const upv = dy*cam.cp - cz*cam.sp;
+  const rx = cx*cam.cr - upv*cam.sr;
+  const ry = cx*cam.sr + upv*cam.cr;
+  const s = cam.focal / depth;
+  return { x: W/2 + rx*s, y: H*0.52 - ry*s, depth, s };
+}
+function poly(pts, fill){
+  ctx.beginPath();
+  pts.forEach((p,i)=> i?ctx.lineTo(p.x,p.y):ctx.moveTo(p.x,p.y));
+  ctx.closePath(); ctx.fillStyle = fill; ctx.fill();
+}
+
+/* ---------- 世界绘制 ---------- */
+function drawSky(){
+  const g = ctx.createLinearGradient(0,0,0,H);
+  g.addColorStop(0,"#2e6fb7"); g.addColorStop(0.45,"#7db8dd");
+  g.addColorStop(0.72,"#cfe6ef"); g.addColorStop(1,"#f6dfae");
+  ctx.fillStyle = g; ctx.fillRect(0,0,W,H);
+  // 太阳（西北高空，随航向移动）
+  const sunAz = -0.85, sunEl = 0.62;
+  const dAz = wrapAngle(sunAz - plane.heading);
+  if(Math.abs(dAz) < 1.5){
+    const sx = W/2 + Math.tan(dAz)*cam.focal;
+    const sy = H*0.52 - Math.tan(sunEl - plane.pitch*0.55)*cam.focal*0.62;
+    const rg = ctx.createRadialGradient(sx,sy,4,sx,sy,190);
+    rg.addColorStop(0,"rgba(255,248,214,0.98)");
+    rg.addColorStop(0.14,"rgba(255,230,160,0.85)");
+    rg.addColorStop(1,"rgba(255,220,150,0)");
+    ctx.fillStyle = rg; ctx.beginPath(); ctx.arc(sx,sy,190,0,7); ctx.fill();
+    ctx.fillStyle = "#fff7d6"; ctx.beginPath(); ctx.arc(sx,sy,26,0,7); ctx.fill();
+  }
+}
+function terrainColor(h, slope, depth){
+  let c;
+  if(h < 1.5)       c = [44,116,168];        // 水面
+  else if(h < 7)    c = [216,198,146];       // 沙滩
+  else if(h < 42)   c = [96,156,84];         // 草原
+  else if(h < 85)   c = [70,124,74];         // 丘陵林地
+  else if(h < 140)  c = [110,108,102];       // 岩山
+  else              c = [238,242,246];       // 雪顶
+  if(slope > 26 && h >= 7) c = [126,116,104];
+  const fog = clamp((depth-500)/2100, 0, 0.82);
+  return mixCol(c, HAZE, fog);
+}
+function drawTerrain(){
+  const step = TILE_STEP;
+  const gx = Math.round(cam.x/step)*step, gz = Math.round(cam.z/step)*step;
+  for(const off of TILE_OFFSETS){
+    const tx=gx+off[0], tz=gz+off[1];
+    const cx=tx+step/2, cz=tz+step/2;
+    // 只画相机前方半圆
+    const fwd = (cx-cam.x)*cam.sh - (cz-cam.z)*cam.ch;
+    if(fwd < -step*2) continue;
+    const t={x:tx,z:tz,d:off[2]};
+    const h00=terrainHc(t.x,t.z),       h10=terrainHc(t.x+step,t.z);
+    const h11=terrainHc(t.x+step,t.z+step), h01=terrainHc(t.x,t.z+step);
+    const p00=project(t.x,h00,t.z), p10=project(t.x+step,h10,t.z);
+    const p11=project(t.x+step,h11,t.z+step), p01=project(t.x,h01,t.z+step);
+    if(!p00||!p10||!p11||!p01) continue;
+    const avg=(h00+h10+h11+h01)/4;
+    const slope=Math.max(h00,h10,h11,h01)-Math.min(h00,h10,h11,h01);
+    poly([p00,p10,p11,p01], terrainColor(avg,slope,t.d));
+    // 水面波光
+    if(avg < 1.5 && hash2(t.x,t.z) > 0.72){
+      const c=project(t.x+step/2, 0.6, t.z+step/2);
+      if(c){ ctx.fillStyle="rgba(255,255,255,0.35)";
+             ctx.fillRect(c.x-14*c.s/8, c.y, 28*c.s/8, Math.max(1,c.s/6)); }
+    }
+  }
+  // 树木（预计算位置，稀疏三角树冠）
+  for(const tr of TREES){
+    if(Math.abs(tr.x-cam.x)>1500 || Math.abs(tr.z-cam.z)>1500) continue;
+    const p=project(tr.x,tr.h,tr.z); if(!p||p.depth>1500) continue;
+    const s=clamp(p.s*7,1.5,26);
+    ctx.fillStyle="rgba(34,84,44,0.92)";
+    ctx.beginPath();
+    ctx.moveTo(p.x,p.y-s*1.7); ctx.lineTo(p.x-s*0.55,p.y); ctx.lineTo(p.x+s*0.55,p.y);
+    ctx.closePath(); ctx.fill();
+  }
+}
+function drawRunway(){
+  const seg=10, hw=RUNWAY.halfW, hl=RUNWAY.halfL, y=RUNWAY.elev;
+  for(let i=0;i<seg;i++){
+    const z0=-hl+ (2*hl)*i/seg, z1=-hl+(2*hl)*(i+1)/seg;
+    const a=project(-hw,y,z0), b=project(hw,y,z0), c=project(hw,y,z1), d=project(-hw,y,z1);
+    if(a&&b&&c&&d) poly([a,b,c,d], i%2? "#3a4149":"#414954");
+  }
+  // 中线虚线 + 入口斑马线
+  ctx.fillStyle="#f8fafc";
+  for(let z=-hl+30; z<hl-20; z+=56){
+    const a=project(-1.1,y+0.15,z), b=project(1.1,y+0.15,z),
+          c=project(1.1,y+0.15,z+26), d=project(-1.1,y+0.15,z+26);
+    if(a&&b&&c&&d) poly([a,b,c,d],"rgba(248,250,252,0.92)");
+  }
+  for(let i=-3;i<=3;i++){
+    const x=i*7.4;
+    const a=project(x-1.8,y+0.15,hl-46), b=project(x+1.8,y+0.15,hl-46),
+          c=project(x+1.8,y+0.15,hl-8),  d=project(x-1.8,y+0.15,hl-8);
+    if(a&&b&&c&&d) poly([a,b,c,d],"rgba(248,250,252,0.95)");
+  }
+  // 边灯 + 进近灯光带（跑道南端外延）
+  for(let z=-hl; z<=hl; z+=63){
+    [-hw-3, hw+3].forEach(x=>{
+      const p=project(x,y+1.2,z); if(!p) return;
+      ctx.fillStyle="#fde68a"; ctx.shadowColor="#f59e0b"; ctx.shadowBlur=8;
+      ctx.beginPath(); ctx.arc(p.x,p.y,clamp(p.s*1.1,1,4),0,7); ctx.fill();
+      ctx.shadowBlur=0;
+    });
+  }
+  for(let z=hl+50; z<=hl+430; z+=54){
+    const p=project(0,y+1,z); if(!p) continue;
+    ctx.fillStyle="#ffffff"; ctx.shadowColor="#bae6fd"; ctx.shadowBlur=10;
+    ctx.beginPath(); ctx.arc(p.x,p.y,clamp(p.s*1.3,1.2,5),0,7); ctx.fill();
+    ctx.shadowBlur=0;
+  }
+  // 塔台与机库（简单体块）
+  drawBlock(95, 3, 210, 16, 34, 16, "#94a3b8", "#64748b");
+  drawBlock(120, 3, 90, 52, 15, 30, "#b6c2cf", "#7c8ea3");
+  drawBlock(-118, 3, 260, 44, 13, 26, "#c3b299", "#8a7c60");
+}
+function drawBlock(cx,baseY,cz,w,h,d,front,side){
+  const y1=baseY+h;
+  const f=[project(cx-w/2,baseY,cz+d/2),project(cx+w/2,baseY,cz+d/2),
+           project(cx+w/2,y1,cz+d/2),project(cx-w/2,y1,cz+d/2)];
+  const s=[project(cx+w/2,baseY,cz+d/2),project(cx+w/2,baseY,cz-d/2),
+           project(cx+w/2,y1,cz-d/2),project(cx+w/2,y1,cz+d/2)];
+  const t=[project(cx-w/2,y1,cz+d/2),project(cx+w/2,y1,cz+d/2),
+           project(cx+w/2,y1,cz-d/2),project(cx-w/2,y1,cz-d/2)];
+  if(s.every(Boolean)) poly(s,side);
+  if(f.every(Boolean)) poly(f,front);
+  if(t.every(Boolean)) poly(t,"#e2e8f0");
+}
+function drawClouds(){
+  const list = clouds.map(c=>({c, p:project(c.x,c.y,c.z)}))
+                     .filter(o=>o.p && o.p.depth<4200)
+                     .sort((a,b)=>b.p.depth-a.p.depth);
+  for(const {c,p} of list){
+    const s = clamp(p.s*c.s*0.55, 6, 340);
+    if(p.x<-s*1.6||p.x>W+s*1.6||p.y<-s||p.y>H+s) continue;
+    ctx.fillStyle="rgba(255,255,255,0.82)";
+    [[0,0,1],[-0.55,0.14,0.68],[0.58,0.12,0.74],[0.1,-0.3,0.66]].forEach(o=>{
+      ctx.beginPath();
+      ctx.ellipse(p.x+o[0]*s, p.y+o[1]*s*0.5, s*o[2], s*o[2]*0.34, 0, 0, 7);
+      ctx.fill();
+    });
+  }
+}
+function drawRings(now){
+  // 远的先画
+  const order = rings.map((r,i)=>({r,i,d:Math.hypot(r.x-plane.x,r.z-plane.z)}))
+                     .sort((a,b)=>b.d-a.d);
+  for(const {r,i} of order){
+    if(r.done) continue;
+    const isNext = (i===ringIdx);
+    const rx = r.nz, rz = -r.nx;               // 环平面水平轴
+    const pts=[];
+    for(let k=0;k<=30;k++){
+      const a=k/30*Math.PI*2;
+      const p=project(r.x+Math.cos(a)*r.r*rx, r.y+Math.sin(a)*r.r, r.z+Math.cos(a)*r.r*rz);
+      if(!p){ pts.length=0; break; }
+      pts.push(p);
+    }
+    if(!pts.length) continue;
+    const pulse = isNext ? 0.75+0.25*Math.sin(now*0.006) : 1;
+    ctx.beginPath();
+    pts.forEach((p,k)=> k?ctx.lineTo(p.x,p.y):ctx.moveTo(p.x,p.y));
+    ctx.closePath();
+    ctx.fillStyle = isNext ? "rgba(251,191,36,"+(0.13*pulse)+")" : "rgba(45,212,191,0.06)";
+    ctx.fill();
+    ctx.lineWidth = clamp(pts[0].s*2.6, 1.6, 13);
+    ctx.strokeStyle = isNext ? "#fbbf24" : "rgba(45,212,191,0.75)";
+    ctx.shadowColor = isNext ? "#f59e0b" : "#14b8a6";
+    ctx.shadowBlur = isNext ? 20*pulse : 8;
+    ctx.stroke(); ctx.shadowBlur=0;
+    // 环上小灯
+    for(let k=0;k<8;k++){
+      const p=pts[Math.floor(k*30/8)];
+      ctx.fillStyle="#fff7d6";
+      ctx.beginPath(); ctx.arc(p.x,p.y,clamp(p.s*1.2,1,4.5),0,7); ctx.fill();
+    }
+    if(isNext){
+      const c=project(r.x,r.y,r.z);
+      if(c){
+        ctx.fillStyle="#fef3c7"; ctx.font="bold 15px Consolas,monospace";
+        ctx.textAlign="center";
+        ctx.fillText("▼ "+Math.round(Math.hypot(r.x-plane.x,r.y-plane.y,r.z-plane.z))+" m",
+                     c.x, c.y - r.r*c.s - 14);
+      }
+    }
+  }
+}
+
+/* ---------- 飞机（追尾视角原创剪影） ---------- */
+function drawPlane(now){
+  const cx=W/2, cy=H*0.60 + Math.sin(now*0.004)*2.2 - plane.pitch*46;
+  const S=Math.min(W,H)/560;                     // 机体缩放
+  ctx.save(); ctx.translate(cx,cy); ctx.rotate(plane.roll*0.92); ctx.scale(S,S);
+  // 尾迹 / 冲刺火焰
+  if(plane.boost && state==="playing"){
+    const fl=54+Math.random()*30;
+    const fg=ctx.createLinearGradient(0,26,0,26+fl);
+    fg.addColorStop(0,"rgba(255,240,180,0.95)");
+    fg.addColorStop(0.4,"rgba(249,115,22,0.8)");
+    fg.addColorStop(1,"rgba(249,115,22,0)");
+    ctx.fillStyle=fg;
+    ctx.beginPath(); ctx.moveTo(-9,24); ctx.lineTo(9,24); ctx.lineTo(0,26+fl);
+    ctx.closePath(); ctx.fill();
+  }
+  ctx.shadowColor="rgba(8,30,50,0.45)"; ctx.shadowBlur=16; ctx.shadowOffsetY=10;
+  const body="#e8eef4", shade="#9fb2c4", accent="#0d9488", accent2="#f59e0b";
+  // 主翼
+  ctx.fillStyle=shade;
+  ctx.beginPath();
+  ctx.moveTo(-14,-2); ctx.lineTo(-148,26); ctx.lineTo(-154,40); ctx.lineTo(-138,44);
+  ctx.lineTo(-16,20); ctx.closePath(); ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(14,-2); ctx.lineTo(148,26); ctx.lineTo(154,40); ctx.lineTo(138,44);
+  ctx.lineTo(16,20); ctx.closePath(); ctx.fill();
+  // 翼尖小翼 + 航行灯（左红右绿）
+  ctx.fillStyle=accent;
+  ctx.beginPath(); ctx.moveTo(-154,40); ctx.lineTo(-146,14); ctx.lineTo(-136,40); ctx.closePath(); ctx.fill();
+  ctx.beginPath(); ctx.moveTo(154,40); ctx.lineTo(146,14); ctx.lineTo(136,40); ctx.closePath(); ctx.fill();
+  ctx.shadowBlur=0;
+  const blink = (now%1100)<140;
+  ctx.fillStyle="#ef4444"; ctx.shadowColor="#ef4444"; ctx.shadowBlur=blink?16:6;
+  ctx.beginPath(); ctx.arc(-150,36,4.5,0,7); ctx.fill();
+  ctx.fillStyle="#22c55e"; ctx.shadowColor="#22c55e";
+  ctx.beginPath(); ctx.arc(150,36,4.5,0,7); ctx.fill();
+  ctx.shadowBlur=0;
+  // 水平尾翼
+  ctx.fillStyle=shade;
+  ctx.beginPath(); ctx.moveTo(-8,30); ctx.lineTo(-62,48); ctx.lineTo(-60,57); ctx.lineTo(-8,44);
+  ctx.closePath(); ctx.fill();
+  ctx.beginPath(); ctx.moveTo(8,30); ctx.lineTo(62,48); ctx.lineTo(60,57); ctx.lineTo(8,44);
+  ctx.closePath(); ctx.fill();
+  // 机身
+  const bg=ctx.createLinearGradient(-20,0,20,0);
+  bg.addColorStop(0,"#b9c9d8"); bg.addColorStop(0.5,"#f4f8fb"); bg.addColorStop(1,"#a9bccd");
+  ctx.fillStyle=bg;
+  ctx.beginPath();
+  ctx.moveTo(0,-86);
+  ctx.bezierCurveTo(15,-70, 19,-34, 17,6);
+  ctx.bezierCurveTo(16,30, 10,46, 0,50);
+  ctx.bezierCurveTo(-10,46, -16,30, -17,6);
+  ctx.bezierCurveTo(-19,-34, -15,-70, 0,-86);
+  ctx.closePath(); ctx.fill();
+  // 机身彩带
+  ctx.fillStyle=accent;
+  ctx.beginPath(); ctx.moveTo(-17,2); ctx.lineTo(17,2); ctx.lineTo(16,14); ctx.lineTo(-16,14);
+  ctx.closePath(); ctx.fill();
+  ctx.fillStyle=accent2; ctx.fillRect(-16.5,14,33,4);
+  // 座舱盖
+  const cg=ctx.createLinearGradient(0,-74,0,-30);
+  cg.addColorStop(0,"#bae6fd"); cg.addColorStop(0.55,"#0369a1"); cg.addColorStop(1,"#0c2d48");
+  ctx.fillStyle=cg;
+  ctx.beginPath();
+  ctx.moveTo(0,-76);
+  ctx.bezierCurveTo(10,-64, 12,-46, 10,-32);
+  ctx.bezierCurveTo(5,-26, -5,-26, -10,-32);
+  ctx.bezierCurveTo(-12,-46, -10,-64, 0,-76);
+  ctx.closePath(); ctx.fill();
+  ctx.fillStyle="rgba(255,255,255,0.55)";
+  ctx.beginPath(); ctx.ellipse(-4,-58,3,11,-0.25,0,7); ctx.fill();
+  // 垂直尾翼
+  ctx.fillStyle=accent;
+  ctx.beginPath();
+  ctx.moveTo(-3,18); ctx.lineTo(-3,-16); ctx.lineTo(4,-26); ctx.lineTo(7,20);
+  ctx.closePath(); ctx.fill();
+  ctx.fillStyle="#fef3c7"; ctx.font="bold 11px sans-serif"; ctx.textAlign="center";
+  ctx.fillText("✉", 2, 2);
+  // 尾喷口
+  ctx.fillStyle="#334155";
+  ctx.beginPath(); ctx.ellipse(0,44,9,6,0,0,7); ctx.fill();
+  ctx.fillStyle= plane.boost? "#fdba74":"#64748b";
+  ctx.beginPath(); ctx.ellipse(0,44,5,3.4,0,0,7); ctx.fill();
+  ctx.restore();
+  // 冲刺速度线
+  if(plane.boost && state==="playing"){
+    ctx.strokeStyle="rgba(255,255,255,0.35)"; ctx.lineWidth=2;
+    for(let i=0;i<14;i++){
+      const a=hash2(i,Math.floor(now/90))*Math.PI*2;
+      const r0=Math.min(W,H)*(0.34+hash2(i,3)*0.2);
+      ctx.beginPath();
+      ctx.moveTo(W/2+Math.cos(a)*r0, H/2+Math.sin(a)*r0);
+      ctx.lineTo(W/2+Math.cos(a)*(r0+46), H/2+Math.sin(a)*(r0+46));
+      ctx.stroke();
+    }
+  }
+}
+
+/* ---------- HUD ---------- */
+function panel(x,y,w,h){
+  ctx.fillStyle="rgba(6,24,40,0.68)";
+  ctx.strokeStyle="rgba(94,234,212,0.55)"; ctx.lineWidth=1.2;
+  ctx.beginPath(); ctx.roundRect(x,y,w,h,9); ctx.fill(); ctx.stroke();
+}
+function drawHUD(now){
+  const altM = Math.max(0, plane.y - RUNWAY.elev);
+  const kmh = plane.speed*3.6;
+  const hdg = ((plane.heading*180/Math.PI)%360+360)%360;
+  ctx.textAlign="left";
+  // 左上：分数 / 时间 / 目标
+  panel(16,16,238,96);
+  ctx.fillStyle="#fde68a"; ctx.font="bold 27px Consolas,monospace";
+  ctx.fillText("★ "+score, 30, 50);
+  ctx.fillStyle= timeLeft<20 ? "#f87171" : "#e6f4ff";
+  ctx.font="bold 21px Consolas,monospace";
+  ctx.fillText("⏱ "+Math.max(0,timeLeft).toFixed(0)+" s", 140, 50);
+  ctx.fillStyle="#5eead4"; ctx.font="15px 'Microsoft YaHei',sans-serif";
+  const obj = ringIdx<rings.length
+    ? "目标：信标环 "+(ringIdx+1)+" / "+rings.length+(combo>1?"   连击 ×"+combo:"")
+    : "目标：返航 36 号跑道降落 🛬";
+  ctx.fillText(obj, 30, 78);
+  ctx.fillStyle="#94a3b8"; ctx.font="12.5px 'Microsoft YaHei',sans-serif";
+  ctx.fillText(muted?"🔇 M 取消静音":"🔊 M 静音 · P 暂停 · R 重开", 30, 98);
+  // 顶部罗盘带
+  const cw=Math.min(460,W*0.5), cx0=W/2-cw/2;
+  panel(cx0,14,cw,44);
+  ctx.save(); ctx.beginPath(); ctx.rect(cx0+4,16,cw-8,40); ctx.clip();
+  ctx.font="bold 15px Consolas,monospace"; ctx.textAlign="center";
+  for(let d=-70; d<=70; d+=5){
+    const deg=((Math.round(hdg/5)*5+d)%360+360)%360;
+    const x=W/2 + (deg-hdg>180?deg-hdg-360:deg-hdg<-180?deg-hdg+360:deg-hdg)*3.1;
+    if(deg%30===0){
+      const label={0:"N",90:"E",180:"S",270:"W"}[deg]||String(deg/10).padStart(2,"0");
+      ctx.fillStyle= deg===0? "#fbbf24":"#cbd5e1";
+      ctx.fillText(label,x,40);
+      ctx.fillRect(x-0.75,44,1.5,8);
+    } else ctx.fillRect(x-0.5,47,1,5);
+  }
+  ctx.restore();
+  ctx.fillStyle="#fbbf24";
+  ctx.beginPath(); ctx.moveTo(W/2-7,58); ctx.lineTo(W/2+7,58); ctx.lineTo(W/2,68);
+  ctx.closePath(); ctx.fill();
+  ctx.font="bold 14px Consolas,monospace"; ctx.textAlign="center";
+  ctx.fillText(String(Math.round(hdg)).padStart(3,"0")+"°", W/2, 84);
+  // 左侧高度带 / 右侧速度带
+  tape(18, H*0.34, "ALT 高度", altM.toFixed(0)+" m", clamp(altM/420,0,1), "#5eead4");
+  tape(W-118, H*0.34, "SPD 速度", kmh.toFixed(0)+" km/h", clamp(kmh/430,0,1),
+       plane.speed<30 ? "#f87171" : "#fde68a");
+  // 底部中央：油门 + 姿态仪
+  panel(W/2-150, H-92, 300, 76);
+  ctx.fillStyle="#94a3b8"; ctx.font="12px 'Microsoft YaHei',sans-serif"; ctx.textAlign="left";
+  ctx.fillText("油门 THR", W/2-134, H-66);
+  ctx.fillStyle="rgba(148,163,184,0.3)"; ctx.fillRect(W/2-134,H-58,150,12);
+  const tg=ctx.createLinearGradient(W/2-134,0,W/2+16,0);
+  tg.addColorStop(0,"#14b8a6"); tg.addColorStop(1,"#f59e0b");
+  ctx.fillStyle=tg; ctx.fillRect(W/2-134,H-58,150*plane.throttle,12);
+  ctx.fillStyle="#e6f4ff"; ctx.font="bold 14px Consolas,monospace";
+  ctx.fillText(Math.round(plane.throttle*100)+"%", W/2+24, H-47);
+  if(plane.boost){ ctx.fillStyle="#fb923c"; ctx.fillText("BOOST!", W/2+74, H-47); }
+  // 姿态仪（人工地平）
+  const ax=W/2+112, ay=H-54, ar=27;
+  ctx.save();
+  ctx.beginPath(); ctx.arc(ax,ay,ar,0,7); ctx.clip();
+  ctx.translate(ax,ay); ctx.rotate(-plane.roll);
+  ctx.fillStyle="#2e7fc2"; ctx.fillRect(-ar*1.6,-ar*1.6+plane.pitch*46,ar*3.2,ar*1.6);
+  ctx.fillStyle="#8a6b42"; ctx.fillRect(-ar*1.6,plane.pitch*46,ar*3.2,ar*1.6);
+  ctx.fillStyle="#fff"; ctx.fillRect(-ar*1.6,plane.pitch*46-1,ar*3.2,2);
+  ctx.restore();
+  ctx.strokeStyle="rgba(94,234,212,0.7)"; ctx.lineWidth=1.4;
+  ctx.beginPath(); ctx.arc(ax,ay,ar,0,7); ctx.stroke();
+  ctx.strokeStyle="#fbbf24"; ctx.lineWidth=2.6;
+  ctx.beginPath();
+  ctx.moveTo(ax-15,ay); ctx.lineTo(ax-5,ay); ctx.lineTo(ax,ay+4);
+  ctx.lineTo(ax+5,ay); ctx.lineTo(ax+15,ay); ctx.stroke();
+  // 准星
+  ctx.strokeStyle="rgba(253,230,138,0.85)"; ctx.lineWidth=1.6;
+  ctx.beginPath(); ctx.arc(W/2,H*0.52,13,0,7); ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(W/2-24,H*0.52); ctx.lineTo(W/2-16,H*0.52);
+  ctx.moveTo(W/2+16,H*0.52); ctx.lineTo(W/2+24,H*0.52); ctx.stroke();
+  drawMinimap();
+  drawTargetMarker();
+  // 中央消息
+  if(msgT>0){
+    ctx.globalAlpha=clamp(msgT,0,1);
+    ctx.fillStyle="#fef3c7"; ctx.font="bold 30px 'Microsoft YaHei',sans-serif";
+    ctx.textAlign="center";
+    ctx.shadowColor="rgba(245,158,11,0.8)"; ctx.shadowBlur=16;
+    ctx.fillText(msg, W/2, H*0.24);
+    ctx.shadowBlur=0; ctx.globalAlpha=1;
+  }
+  // 失速 / 地面警告
+  const agl = plane.y - terrainH(plane.x,plane.z);
+  let warn="";
+  if(state==="playing" && plane.speed<30) warn="⚠ 失速警告 STALL — 推油门低头！";
+  else if(state==="playing" && agl<26 && plane.pitch<-0.08) warn="⚠ 拉起！PULL UP";
+  if(warn && (now%700)<460){
+    ctx.fillStyle="#f87171"; ctx.font="bold 24px 'Microsoft YaHei',sans-serif";
+    ctx.textAlign="center"; ctx.fillText(warn, W/2, H*0.33);
+  }
+}
+function tape(x,y,label,value,frac,color){
+  panel(x,y,100,118);
+  ctx.fillStyle="#94a3b8"; ctx.font="11.5px 'Microsoft YaHei',sans-serif"; ctx.textAlign="center";
+  ctx.fillText(label, x+50, y+20);
+  ctx.fillStyle=color; ctx.font="bold 19px Consolas,monospace";
+  ctx.fillText(value, x+50, y+46);
+  ctx.fillStyle="rgba(148,163,184,0.28)"; ctx.fillRect(x+42,y+56,16,50);
+  ctx.fillStyle=color; ctx.fillRect(x+42, y+56+50*(1-frac), 16, 50*frac);
+}
+function drawMinimap(){
+  const r=64, cx=W-r-20, cy=H-r-20, scale=r/3600;
+  ctx.fillStyle="rgba(6,24,40,0.66)";
+  ctx.strokeStyle="rgba(94,234,212,0.55)"; ctx.lineWidth=1.2;
+  ctx.beginPath(); ctx.arc(cx,cy,r,0,7); ctx.fill(); ctx.stroke();
+  ctx.save(); ctx.beginPath(); ctx.arc(cx,cy,r-2,0,7); ctx.clip();
+  // 海岸线示意（西侧海）
+  ctx.fillStyle="rgba(56,130,190,0.5)";
+  ctx.fillRect(cx-r, cy-r, r*0.34, r*2);
+  const mx=x=>cx+(x-plane.x)*scale, mz=z=>cy+(z-plane.z)*scale;
+  // 跑道
+  ctx.strokeStyle="#e2e8f0"; ctx.lineWidth=3.4;
+  ctx.beginPath(); ctx.moveTo(mx(0),mz(-RUNWAY.halfL)); ctx.lineTo(mx(0),mz(RUNWAY.halfL));
+  ctx.stroke();
+  // 环
+  rings.forEach((ring,i)=>{
+    if(ring.done) return;
+    ctx.fillStyle= i===ringIdx? "#fbbf24":"rgba(45,212,191,0.8)";
+    ctx.beginPath(); ctx.arc(mx(ring.x),mz(ring.z), i===ringIdx?4.4:3, 0, 7); ctx.fill();
+  });
+  ctx.restore();
+  // 本机箭头
+  ctx.save(); ctx.translate(cx,cy); ctx.rotate(plane.heading);
+  ctx.fillStyle="#fef3c7";
+  ctx.beginPath(); ctx.moveTo(0,-9); ctx.lineTo(6,7); ctx.lineTo(0,3); ctx.lineTo(-6,7);
+  ctx.closePath(); ctx.fill(); ctx.restore();
+  ctx.fillStyle="#fbbf24"; ctx.font="bold 13px Consolas,monospace"; ctx.textAlign="center";
+  ctx.fillText("N", cx, cy-r+15);
+}
+/* 目标指示：下一环或跑道入口的屏幕标记 / 边缘箭头 + 下滑道提示 */
+function drawTargetMarker(){
+  let tx,ty,tz,label;
+  if(ringIdx<rings.length){
+    const r=rings[ringIdx]; tx=r.x; ty=r.y; tz=r.z; label="环 "+(ringIdx+1);
+  }else{
+    tx=0; ty=RUNWAY.elev; tz=RUNWAY.halfL; label="跑道 36";
+  }
+  const dist=Math.hypot(tx-plane.x,ty-plane.y,tz-plane.z);
+  const p=project(tx,ty,tz);
+  const onScreen = p && p.x>40 && p.x<W-40 && p.y>90 && p.y<H-110;
+  ctx.font="bold 13.5px 'Microsoft YaHei',sans-serif"; ctx.textAlign="center";
+  if(onScreen){
+    ctx.strokeStyle="#fbbf24"; ctx.lineWidth=2;
+    ctx.save(); ctx.translate(p.x,p.y); ctx.rotate(Math.PI/4);
+    ctx.strokeRect(-9,-9,18,18); ctx.restore();
+    ctx.fillStyle="#fef3c7";
+    ctx.fillText(label+" · "+(dist>=1000?(dist/1000).toFixed(1)+" km":Math.round(dist)+" m"),
+                 p.x, p.y+30);
+  }else{
+    const desired=Math.atan2(tx-plane.x, -(tz-plane.z));
+    const diff=wrapAngle(desired-plane.heading);
+    const ex=W/2+Math.sin(diff)*Math.min(W,H)*0.36;
+    const ey=H*0.46-Math.cos(diff)*Math.min(W,H)*0.20;
+    ctx.save(); ctx.translate(ex,ey); ctx.rotate(diff);
+    ctx.fillStyle="#fbbf24";
+    ctx.beginPath(); ctx.moveTo(0,-16); ctx.lineTo(11,8); ctx.lineTo(-11,8);
+    ctx.closePath(); ctx.fill(); ctx.restore();
+    ctx.fillStyle="#fef3c7";
+    ctx.fillText(label+" "+(dist>=1000?(dist/1000).toFixed(1)+"km":Math.round(dist)+"m"),
+                 ex, ey+28);
+  }
+  // 返航阶段下滑道指示
+  if(ringIdx>=rings.length){
+    const horiz=Math.hypot(plane.x, plane.z-RUNWAY.halfL);
+    const idealY=RUNWAY.elev+Math.tan(0.052)*Math.max(0,plane.z-RUNWAY.halfL);
+    const dev=plane.y-idealY;
+    panel(W/2-118, 96, 236, 40);
+    ctx.fillStyle="#5eead4"; ctx.font="13.5px 'Microsoft YaHei',sans-serif";
+    const hint = plane.z<RUNWAY.halfL ? "已过跑道入口 — 绕回南侧对正 36 号跑道"
+      : Math.abs(dev)<14 ? "下滑道 ✓ 保持当前下降率"
+      : dev>0 ? "偏高 ↑"+Math.round(dev)+"m — 收油门下降"
+              : "偏低 ↓"+Math.round(-dev)+"m — 加油门拉起";
+    ctx.fillText("🛬 "+hint, W/2, 121);
+  }
+}
+
+/* ---------- 飞行模拟 ---------- */
+function step(dt, now){
+  let rollIn=0, pitchIn=0;
+  if(keys["KeyA"]||keys["ArrowLeft"])  rollIn-=1;
+  if(keys["KeyD"]||keys["ArrowRight"]) rollIn+=1;
+  if(keys["KeyW"]||keys["ArrowUp"])    pitchIn+=1;
+  if(keys["KeyS"]||keys["ArrowDown"])  pitchIn-=1;
+  if(!DEMO && performance.now()<mouse.until){
+    if(Math.abs(mouse.x)>0.14) rollIn  += clamp(mouse.x*1.15,-1,1);
+    if(Math.abs(mouse.y)>0.16) pitchIn += clamp(-mouse.y*0.85,-1,1);
+  }
+  if(DEMO && DEMO!=="start") autopilot(v=>{ rollIn=v.roll; pitchIn=v.pitch; });
+  if(state==="menu"){
+    rollIn=Math.sin(now*0.00035)*0.55; pitchIn=Math.sin(now*0.0005)*0.18;
+    if(plane.z<-2400){ plane.x=0; plane.y=135; plane.z=820; plane.heading=0; }
+  }
+
+  // 油门
+  if(keys["ShiftLeft"]||keys["ShiftRight"]||keys["Equal"]||keys["KeyE"])
+    plane.throttle=clamp(plane.throttle+dt*0.55,0,1);
+  if(keys["ControlLeft"]||keys["ControlRight"]||keys["Minus"]||keys["KeyQ"])
+    plane.throttle=clamp(plane.throttle-dt*0.55,0,1);
+  plane.boost = !!keys["Space"] && state==="playing";
+
+  const maxRoll=1.02, maxPitch=0.46;
+  plane.roll  = lerp(plane.roll,  clamp(rollIn,-1,1)*maxRoll,  1-Math.exp(-dt*3.4));
+  plane.pitch = lerp(plane.pitch, clamp(pitchIn,-1,1)*maxPitch,1-Math.exp(-dt*2.6));
+  plane.heading += Math.sin(plane.roll)*dt*0.62*clamp(56/plane.speed,0.55,1.5);
+
+  const targetSpeed = 24 + plane.throttle*78 + (plane.boost?30:0);
+  plane.speed += (targetSpeed-plane.speed)*dt*0.55;
+  plane.speed -= Math.sin(plane.pitch)*17*dt;
+  plane.speed = clamp(plane.speed, 12, 150);
+
+  const cp=Math.cos(plane.pitch);
+  plane.x += Math.sin(plane.heading)*cp*plane.speed*dt;
+  plane.z += -Math.cos(plane.heading)*cp*plane.speed*dt;
+  plane.y += Math.sin(plane.pitch)*plane.speed*dt;
+  if(plane.speed<30) plane.y -= (30-plane.speed)*0.55*dt;      // 失速下沉
+  if(plane.y>640){ plane.y=640; showMsg("已达升限",1); }
+  // 边界：温和推回
+  const dc=Math.hypot(plane.x, plane.z+1100);
+  if(dc>4300){
+    plane.heading += wrapAngle(Math.atan2(-plane.x, plane.z+1100)-plane.heading)*dt*0.7;
+    if(state==="playing") showMsg("⚠ 接近空域边界，正在返航",1.2);
+  }
+  if(engineOsc && !muted){
+    engineOsc.frequency.value = 52 + plane.throttle*66 + (plane.boost?26:0);
+    engineGain.gain.value = state==="playing" ? 0.028+plane.throttle*0.03 : 0.012;
+  }
+  if(state!=="playing") return;
+  elapsed+=dt; timeLeft-=dt; if(msgT>0) msgT-=dt;
+  if(timeLeft<=0){ endGame("⏰ 时间到","信件未能送达 — 再试一次，记得用 Space 冲刺赶路。",0); return; }
+
+  // 穿环判定
+  if(ringIdx<rings.length){
+    const r=rings[ringIdx];
+    const d=Math.hypot(plane.x-r.x, plane.y-r.y, plane.z-r.z);
+    if(d<r.r*0.92){
+      r.done=true; ringIdx++; combo++; bestCombo=Math.max(bestCombo,combo);
+      const pts=100+(combo>1?(combo-1)*20:0);
+      score+=pts; timeLeft+=5;
+      beep(784,0.16,"sine",0.13,1175); setTimeout(()=>beep(1175,0.2,"sine",0.1),90);
+      showMsg(ringIdx>=rings.length ? "全部信标环完成！返航降落 🛬"
+                                   : "✔ +"+pts+" 分 · +5 秒", 2.2);
+    }
+  }
+  // 触地判定
+  const ground=terrainH(plane.x,plane.z);
+  const onRunway=Math.abs(plane.x)<RUNWAY.halfW+4 && Math.abs(plane.z)<RUNWAY.halfL;
+  if(plane.y<=ground+3.4 || (onRunway && plane.y<=RUNWAY.elev+3.4)){
+    const gentle = plane.speed<52 && Math.abs(plane.roll)<0.32 && plane.pitch>-0.22;
+    if(onRunway && gentle && ringIdx>=rings.length){
+      const bonus=300+Math.round(Math.max(0,timeLeft))*4;
+      endGame("🎉 完美送达！","稳稳降落在 36 号跑道，信件全部送达。",bonus);
+    }else if(onRunway && gentle){
+      endGame("🛬 已降落","你提前回到了跑道，但还有信标环未完成。",50);
+    }else if(ground<1.5){
+      endGame("🌊 落水了","飞机迫降在海面上。下次注意高度表与失速警告。",0);
+    }else{
+      endGame("💥 撞山了","机身与地形亲密接触。爬升到安全高度再转弯。",0);
+    }
+  }
+}
+function autopilot(apply){
+  let tx,ty,tz;
+  if(ringIdx<rings.length){ const r=rings[ringIdx]; tx=r.x; ty=r.y; tz=r.z; }
+  else { tx=0; ty=90; tz=900; }
+  const desired=Math.atan2(tx-plane.x, -(tz-plane.z));
+  const diff=wrapAngle(desired-plane.heading);
+  apply({
+    roll:  clamp(diff*1.6,-1,1),
+    pitch: clamp((ty-plane.y)/130,-0.8,0.8)
+  });
+  plane.throttle=0.72;
+}
+
+/* ---------- 主循环 ---------- */
+let last=performance.now();
+function frame(now){
+  requestAnimationFrame(frame);
+  let dt=(now-last)/1000; last=now;
+  dt=clamp(dt,0,0.05);
+  if(state!=="paused" && state!=="over") step(dt,now);
+  else if(msgT>0) msgT-=dt;
+  updateCamera();
+  drawSky();
+  drawTerrain();
+  drawRunway();
+  drawRings(now);
+  drawClouds();
+  drawPlane(now);
+  if(state!=="menu") drawHUD(now);
+}
+if(DEMO && DEMO!=="start"){
+  state="playing";
+  $("menu").classList.add("hidden");
+  showMsg("穿过金色信标环！", 9999);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
